@@ -290,8 +290,14 @@ fn cltune_forward_logits(&m: ClusterLM, &tokens: vector[int], start_pos: int, tl
         _rope_apply(&k, tlen, NKVH, HD, m.cfg.rope_theta, 1.0)
 
         att_out := lm_zero_fvec(tlen * D)
+        did_fa := 0
+        if use_gpu == 1 and tlen >= 8:
+            fa := gpu_flash_attn(1, &q, &k, &v, tlen, NH, NKVH, HD, inv_hd)
+            if fa.len() == tlen * D:
+                att_out = fa
+                did_fa = 1
         h := 0
-        while h < NH:
+        while did_fa == 0 and h < NH:
             kvh := h / kv_mul
             t = 0
             while t < tlen:

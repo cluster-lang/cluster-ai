@@ -17,7 +17,9 @@ fn gpu_backend_init(enable: int) -> int:
     avail_mb := gpu_vram_available_memory_mb()
     vendor := gpu_vram_query_vendor()
     renderer := gpu_vram_query_renderer()
-    println("[cluster-ai] GPU enabled: " + vendor + " | " + renderer + " | VRAM: " + str(avail_mb) + "/" + str(total_mb) + " MB")
+    cb := gpu_vram_cublas_init()
+    ndev := gpu_vram_device_count()
+    println("[cluster-ai] GPU enabled: " + vendor + " | " + renderer + " | VRAM: " + str(avail_mb) + "/" + str(total_mb) + " MB | GPUs: " + str(ndev) + " | TensorCore cuBLAS: " + str(cb))
     return 1
 
 fn _gpu_dispatch_gemm_tensors(t_a: tensor, t_b: tensor, m: int, k: int, n: int) -> vector[float]:
@@ -215,10 +217,35 @@ fn gpu_gemm_flat(use_gpu: int, &a: vector[float], &b: vector[float], m: int, k: 
     if use_gpu == 1:
         t_a := from_vector(m, k, &a)
         t_b := from_vector(k, n, &b)
+        if m * n * k >= 4096:
+            t_c := tensor_zeros(m, n)
+            if gpu_vram_cublas_gemm(t_a, t_b, t_c, m, n, k) == 1:
+                return to_vector(t_c)
         res := _gpu_dispatch_gemm_tensors(t_a, t_b, m, k, n)
         if res.len() == m * n:
             return res
     return _cpu_gemm_flat(&a, &b, m, k, n)
+
+fn gpu_flash_attn(use_gpu: int, &q: vector[float], &k: vector[float], &v: vector[float], tlen: int, nh: int, nkvh: int, hd: int, inv_hd: float) -> vector[float]:
+    if use_gpu == 0 or tlen <= 0:
+        return vector[float]()
+    bq := gpu_upload_matrix_vram(1, &q, tlen, nh * hd)
+    bk := gpu_upload_matrix_vram(1, &k, tlen, nkvh * hd)
+    bv := gpu_upload_matrix_vram(1, &v, tlen, nkvh * hd)
+    bo := gpu_vram_allocate(tlen * nh * hd)
+    if bq <= 0 or bk <= 0 or bv <= 0 or bo.buf_id <= 0:
+        gpu_free_vram_id(bq); gpu_free_vram_id(bk); gpu_free_vram_id(bv)
+        if bo.buf_id > 0: gpu_vram_release(bo)
+        return vector[float]()
+    ok := gpu_vram_compute_flash_attn(GPUBinding(bq, 0), GPUBinding(bk, 0), GPUBinding(bv, 0), bo, tlen, nh, nkvh, hd, inv_hd)
+    out := vector[float]()
+    if ok == 1:
+        to_t := tensor_zeros(tlen, nh * hd)
+        if gpu_vram_download_tensor(bo, to_t) == 1:
+            out = to_vector(to_t)
+    gpu_free_vram_id(bq); gpu_free_vram_id(bk); gpu_free_vram_id(bv)
+    gpu_vram_release(bo)
+    return out
 
 fn gpu_gemm_flat_bt(use_gpu: int, &a: vector[float], &b_orig: vector[float], m: int, k: int, n: int) -> vector[float]:
     // Computes A[m, k] @ B_orig^T[k, n] where B_orig has shape [n, k].

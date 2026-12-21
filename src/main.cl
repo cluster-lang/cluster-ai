@@ -40,6 +40,7 @@ fn _print_help():
     println("  --4bit             Enable 4-bit ClusterQ4 block quantization on frozen base weights")
     println("  --adapter <path>   Load trained LoRA adapter SafeTensors for eval/generate/chat")
     println("  --adapter-only     Export only trained LoRA adapter weights (low RAM)")
+    println("  --export-bf16      Export merged SafeTensors in BF16 (2x smaller)")
     println("  --grad-clip <F>    Global gradient norm clipping (default: 1.0)")
     println("  --grad-accum <N>   Gradient accumulation micro-steps (default: 1)")
     println("  --gpu              Enable universal OpenGL 4.3 SSBO GPU acceleration (GT 610/RTX/AMD/Intel)")
@@ -91,6 +92,7 @@ fn main() -> int:
     n_kv_heads := 2
     use_4bit := 0
     adapter_only := 0
+    export_bf16 := 0
     use_gpu := 0
     grad_clip := 1.0
     grad_accum := 1
@@ -162,6 +164,8 @@ fn main() -> int:
             use_4bit = 1
         elif a == "--adapter-only":
             adapter_only = 1
+        elif a == "--export-bf16":
+            export_bf16 = 1
         elif a == "--gpu":
             use_gpu = 1
         elif a == "--max-tokens" and i + 1 < argc:
@@ -216,6 +220,9 @@ fn main() -> int:
         if adapter_only == 1:
             clw_export_adapter_safetensors(&lm, out_path)
             println("Exported 7-projection ClusterAdapter adapter SafeTensors -> " + out_path + " (" + str(dt_q) + " ms)")
+        elif export_bf16 == 1:
+            clw_export_merged_bf16(&lm, out_path)
+            println("Merged 7-projection ClusterAdapter (BF16) & exported SafeTensors -> " + out_path + " (" + str(dt_q) + " ms)")
         else:
             clw_export_merged_safetensors(&lm, out_path)
             println("Merged 7-projection ClusterAdapter & exported SafeTensors -> " + out_path + " (" + str(dt_q) + " ms)")

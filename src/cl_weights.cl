@@ -348,6 +348,32 @@ fn clw_export_merged_safetensors(&m: ClusterLM, out_path: string) -> int:
 
     return safetensors_save_binary(out_path, &blobs)
 
+fn clw_export_merged_bf16(&m: ClusterLM, out_path: string) -> int:
+    blobs := vector[SafeTensorBlob]()
+    D := m.cfg.dim; H := m.cfg.hidden_dim; KD := m.cfg.kv_dim; V := m.cfg.vocab_size
+    blobs.push(SafeTensorBlob("model.embed_tokens.weight", V, D, m.tok_emb))
+    m.tok_emb = vector[float]()
+    blobs.push(SafeTensorBlob("model.norm.weight", 1, D, m.norm_out))
+    m.norm_out = vector[float]()
+    blobs.push(SafeTensorBlob("lm_head.weight", V, D, _clw_transpose(&m.lm_head, D, V)))
+    m.lm_head = vector[float]()
+    li := 0
+    while li < m.cfg.n_layers:
+        p := "model.layers." + str(li) + "."
+        ly := m.layers[li]
+        blobs.push(SafeTensorBlob(p + "input_layernorm.weight", 1, D, ly.rms_att))
+        blobs.push(SafeTensorBlob(p + "post_attention_layernorm.weight", 1, D, ly.rms_ffn))
+        blobs.push(SafeTensorBlob(p + "self_attn.q_proj.weight", D, D, _clw_merge_one(&ly.wq, &ly.lq))); ly.wq = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "self_attn.k_proj.weight", KD, D, _clw_merge_one(&ly.wk, &ly.lk))); ly.wk = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "self_attn.v_proj.weight", KD, D, _clw_merge_one(&ly.wv, &ly.lv))); ly.wv = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "self_attn.o_proj.weight", D, D, _clw_merge_one(&ly.wo, &ly.lo))); ly.wo = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "mlp.gate_proj.weight", H, D, _clw_merge_one(&ly.w_gate, &ly.lgate))); ly.w_gate = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "mlp.up_proj.weight", H, D, _clw_merge_one(&ly.w_up, &ly.lup))); ly.w_up = _empty_cq4()
+        blobs.push(SafeTensorBlob(p + "mlp.down_proj.weight", D, H, _clw_merge_one(&ly.w_down, &ly.ldown))); ly.w_down = _empty_cq4()
+        m.layers[li] = ly
+        li = li + 1
+    return safetensors_save_bf16(out_path, &blobs)
+
 fn _clw_push_adapter_pair(&blobs: vector[SafeTensorBlob], prefix: string, &la: ClusterAdapter):
     if la.rank <= 0:
         return
