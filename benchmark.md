@@ -1,27 +1,28 @@
 # `cluster-ai` Benchmark & Feature Comparison
 
-Measured on Linux (`x86_64`) comparing `cluster-ai v2.0.0` (`bin/cluster-ai`, **221 KB** native binary, zero dependencies) against Python + PyTorch + Unsloth/PEFT (`~2+ GB` runtime).
+Verified across **Linux (`x86_64`)**, **NVIDIA GeForce GT 610 (Fermi `NVD9`, 2 GB DDR3)** via OpenGL 4.3 SSBO, and **Kaggle NVIDIA Tesla T4 (15 GB VRAM)** via headless OpenCL (`cluster-ai v2.0.0`, zero external runtime dependencies).
 
 ---
 
-## 1. Real Measured Training & Cold-Start Performance
+## 1. Real Measured GPU & Cold-Start Performance
 
-| Workload | Tool | Time | Binary / Runtime Size |
+| Workload | Device / Runner | Core Time | Total Wall-Clock |
 | :--- | :--- | :---: | :---: |
-| **Cold Start (`--version`)** | **`cluster-ai` (Cluster)** | **~0.35 ms** | **221 KB (0 deps)** |
-| Cold Start (`import torch`) | Python + PyTorch | ~800–1500 ms | ~2+ GB |
-| **BPE Train + 30-Step Transformer Pre-Train (18,432 params)** | **`cluster-ai train`** | **33 ms total** (`loss 5.62 -> 0.48`) | **221 KB (0 deps)** |
-| **4-Bit QLoRA (2-Layer Llama BF16, All-7-Proj LoRA, 15 Steps + SafeTensors Merge)** | **`cluster-ai qlora --4bit`** | **26 ms total** | **221 KB (0 deps)** |
+| **Small 4-Bit Tune (`dim=32`, 25 steps + merge)** | **`cluster-ai tune --gpu` (Tesla T4)** | **`185 ms`** | **`731.3 ms`** |
+| Scratch Transformer (`40` steps, `26,880` params) | **`cluster-ai train --gpu` (Tesla T4)** | **`202–232 ms`** | **`1,873–1,910 ms`** |
+| Tiny 2-Layer MLP (`25` steps) | PyTorch (`cuda` on Tesla T4) | `5,745.2 ms` | `13,248.2 ms` (`~7.5 s` startup) |
+| **`Qwen2.5-0.5B-Instruct` 4-Bit Tune (24 layers, `dim=896`, 4 steps + `8.5M` adapter)** | **`cluster-ai tune --gpu` (Tesla T4)** | **`11.47–12.27 s`** | **`26.50–27.87 s`** *(incl. 151k `tokenizer.json` + SafeTensors GPU quantize)* |
+| **Legacy GT 610 Scaling (`0.6M` → `136M` params)** | **`cluster-ai tune --gpu` (GT 610)** | **`0.34 s` (`0.6M`) → `22.33 s` (`136M`)** | PyTorch / Unsloth / `llm.c`: Unsupported on `sm_21` |
 
 ---
 
 ## 2. Direct Feature Comparison
 
-| Feature | `cluster-ai` | PyTorch + `transformers` + `peft` | `llm.c` (C) | `llama.cpp` (C++) |
+| Feature | `cluster-ai` | PyTorch + `transformers` + `peft` | Unsloth | `llm.c` (C/CUDA) |
 | :--- | :---: | :---: | :---: | :---: |
-| **HuggingFace `safetensors` (`BF16`/`F16`/`F32`) + Merge Export** | ✅ | ✅ | ⚠️ | ⚠️ |
-| **N-Layer Llama/Qwen (RMSNorm, RoPE, GQA, SwiGLU)** | ✅ | ✅ | ✅ | ✅ |
-| **4-Bit QLoRA + All-7-Projection LoRA (`q,k,v,o,gate,up,down`)** | ✅ | ✅ (`peft`/`bitsandbytes`) | ❌ | ❌ |
-| **Gradient Checkpointing + Assistant-Only Loss Masking** | ✅ | ✅ | ❌ | ❌ |
-| **Built-in BPE Tokenizer Trainer (`.ctok`)** | ✅ | ❌ (needs `tokenizers`) | ❌ (external Python) | ⚠️ (GGUF vocab) |
-| **Single Zero-Dependency Tiny Binary** | ✅ (**221 KB**) | ❌ (**2+ GB**) | ⚠️ (needs CUDA/C build) | ❌ (~5–15 MB) |
+| **SafeTensors (`BF16`/`F16`/`F32`, Single & Sharded) + Export** | ✅ | ✅ | ✅ | ⚠️ |
+| **N-Layer Transformer (RMSNorm, RoPE, GQA, SwiGLU, QKV Bias)** | ✅ | ✅ | ✅ | ✅ |
+| **4-Bit `ClusterQ4` + 7-Projection `ClusterAdapter`** | ✅ | ✅ | ✅ | ❌ |
+| **Universal GPU (Headless OpenCL + Legacy OpenGL 4.3 GT 610)** | ✅ | ❌ (`sm_21` dropped) | ❌ | ❌ |
+| **Built-in `.ctok` BPE Trainer + Streaming `tokenizer.json`** | ✅ | ❌ (`tokenizers`) | ❌ | ❌ |
+| **Zero External Runtime Dependencies** | ✅ (`~507 KB` total) | ❌ (multi-GB) | ❌ (multi-GB) | ⚠️ (CUDA SDK) |

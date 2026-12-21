@@ -65,7 +65,7 @@ assert_eq "generate exit 0" "$?" "0"
 echo "  Generated: $gen_out"
 assert_contains "prompt echoed" "$gen_out" "User: What is Cluster?"
 
-echo "=== 6. Full 4-Bit QLoRA + HuggingFace SafeTensors (BF16) + 7-Projection LoRA + Merge ==="
+echo "=== 6. Full 4-Bit Tune + HuggingFace SafeTensors (BF16) + 7-Projection LoRA + Merge ==="
 mkdir -p "$TMP/hf_tiny"
 python3 - <<'PY'
 import json, struct, random
@@ -128,11 +128,11 @@ with open("tests/tmp_out/instruct.jsonl", "w") as f:
         f.write(json.dumps({"instruction": "What is Cluster?", "output": "Fast native AI language."}) + "\n")
 PY
 
-q_out=$($BIN qlora "$TMP/instruct.jsonl" --hf-dir "$TMP/hf_tiny" --4bit --rank 4 --alpha 8.0 --seq 24 --steps 15 --lr 0.04 -o "$TMP/merged.safetensors")
-assert_eq "qlora exit 0" "$?" "0"
+q_out=$($BIN tune "$TMP/instruct.jsonl" --weights-dir "$TMP/hf_tiny" --4bit --rank 4 --alpha 8.0 --seq 24 --steps 15 --lr 0.04 -o "$TMP/merged.safetensors")
+assert_eq "tune exit 0" "$?" "0"
 echo "$q_out"
-assert_contains "qlora 4bit active" "$q_out" "4bit=1"
-assert_contains "qlora exported merged" "$q_out" "Merged 7-projection LoRA & exported SafeTensors"
+assert_contains "tune 4bit active" "$q_out" "4bit=1"
+assert_contains "tune exported merged" "$q_out" "Merged 7-projection ClusterAdapter & exported SafeTensors"
 assert_eq "merged.safetensors non-empty" "$(test -s "$TMP/merged.safetensors" && echo yes || echo no)" "yes"
 
 echo "========================================"

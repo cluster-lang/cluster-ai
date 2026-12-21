@@ -1,6 +1,8 @@
+// [CLUSTER PRE-TRAINING] From-Scratch Transformer Training Loop & Adapter Fine-Tuning
+import ai_model
+import cl_gpu
 import std.fmath
 import std.sysutil
-import ai_model
 
 fn _adamw_update(&w: vector[float], &g: vector[float], &m: vector[float], &v: vector[float], lr: float, wd: float, step: int):
     b1 := 0.9
@@ -28,11 +30,11 @@ fn _adamw_update(&w: vector[float], &g: vector[float], &m: vector[float], &v: ve
         g[i] = 0.0
         i = i + 1
 
-fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int, &logits_out: vector[float], &cache_x: vector[float], &cache_q: vector[float], &cache_k: vector[float], &cache_v: vector[float], &cache_att: vector[float], &cache_ao: vector[float], &cache_h1: vector[float], &cache_h_pre: vector[float], &cache_la: vector[float]):
+fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int, &logits_out: vector[float], &cache_x: vector[float], &cache_q: vector[float], &cache_k: vector[float], &cache_v: vector[float], &cache_att: vector[float], &cache_ao: vector[float], &cache_h1: vector[float], &cache_h_pre: vector[float], &cache_la: vector[float], use_gpu: int):
     D := m.dim
     H := m.hidden
     V := m.vocab
-    R := m.lora_rank
+    R := m.adapter_rank
     inv_sqrt_d := 1.0 / sqrt(to_float(D))
 
     // 1. Embeddings: x[t, d] = wte[tok] + wpe[t]
@@ -48,23 +50,35 @@ fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int
         t = t + 1
 
     // 2. Q, K, V projections
-    t = 0
-    while t < tlen:
-        d_out := 0
-        while d_out < D:
-            sq := 0.0; sk := 0.0; sv := 0.0
-            d_in := 0
-            while d_in < D:
-                xv := cache_x[t * D + d_in]
-                sq = sq + xv * m.wq[d_in * D + d_out]
-                sk = sk + xv * m.wk[d_in * D + d_out]
-                sv = sv + xv * m.wv[d_in * D + d_out]
-                d_in = d_in + 1
-            cache_q[t * D + d_out] = sq
-            cache_k[t * D + d_out] = sk
-            cache_v[t * D + d_out] = sv
-            d_out = d_out + 1
-        t = t + 1
+    if use_gpu == 1:
+        wq_v := m.wq; wk_v := m.wk; wv_v := m.wv
+        gq := gpu_gemm_flat(1, &cache_x, &wq_v, tlen, D, D)
+        gk := gpu_gemm_flat(1, &cache_x, &wk_v, tlen, D, D)
+        gv := gpu_gemm_flat(1, &cache_x, &wv_v, tlen, D, D)
+        gi := 0
+        while gi < tlen * D:
+            cache_q[gi] = gq[gi]
+            cache_k[gi] = gk[gi]
+            cache_v[gi] = gv[gi]
+            gi = gi + 1
+    else:
+        t = 0
+        while t < tlen:
+            d_out := 0
+            while d_out < D:
+                sq := 0.0; sk := 0.0; sv := 0.0
+                d_in := 0
+                while d_in < D:
+                    xv := cache_x[t * D + d_in]
+                    sq = sq + xv * m.wq[d_in * D + d_out]
+                    sk = sk + xv * m.wk[d_in * D + d_out]
+                    sv = sv + xv * m.wv[d_in * D + d_out]
+                    d_in = d_in + 1
+                cache_q[t * D + d_out] = sq
+                cache_k[t * D + d_out] = sk
+                cache_v[t * D + d_out] = sv
+                d_out = d_out + 1
+            t = t + 1
 
     // 3. Causal Self-Attention
     t = 0
@@ -143,6 +157,13 @@ fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int
         t = t + 1
 
     // 5. LM Head (+ optional LoRA) -> logits_out[t * V + v]
+    if use_gpu == 1:
+        wh_v := m.whead
+        glg := gpu_gemm_flat(1, &cache_h1, &wh_v, tlen, D, V)
+        gi2 := 0
+        while gi2 < tlen * V:
+            logits_out[gi2] = glg[gi2]
+            gi2 = gi2 + 1
     t = 0
     while t < tlen:
         if R > 0:
@@ -158,10 +179,13 @@ fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int
         v := 0
         while v < V:
             lg := 0.0
-            d := 0
-            while d < D:
-                lg = lg + cache_h1[t * D + d] * m.whead[d * V + v]
-                d = d + 1
+            if use_gpu == 1:
+                lg = logits_out[t * V + v]
+            else:
+                d := 0
+                while d < D:
+                    lg = lg + cache_h1[t * D + d] * m.whead[d * V + v]
+                    d = d + 1
             if R > 0:
                 r := 0
                 while r < R:
@@ -171,11 +195,11 @@ fn forward_sequence(&m: AiModel, &tokens: vector[int], start_pos: int, tlen: int
             v = v + 1
         t = t + 1
 
-fn train_or_finetune(&m: AiModel, &tokens: vector[int], steps: int, lr: float, lora_only: int, log_every: int):
+fn train_or_finetune(&m: AiModel, &tokens: vector[int], steps: int, lr: float, lora_only: int, log_every: int, use_gpu: int):
     D := m.dim
     H := m.hidden
     V := m.vocab
-    R := m.lora_rank
+    R := m.adapter_rank
     S := m.seq_len
     if tokens.len() < 3:
         println("Error: corpus too small for training")
@@ -209,7 +233,7 @@ fn train_or_finetune(&m: AiModel, &tokens: vector[int], steps: int, lr: float, l
     while st <= steps:
         if cursor + tlen + 1 >= tokens.len():
             cursor = 0
-        forward_sequence(&m, &tokens, cursor, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla)
+        forward_sequence(&m, &tokens, cursor, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla, use_gpu)
 
         // Cross-entropy loss + dLogits
         loss_sum := 0.0

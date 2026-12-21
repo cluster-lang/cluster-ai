@@ -1,3 +1,4 @@
+// [CLUSTER SCRATCH MODEL] Pure-Cluster .caim Transformer Model Format & Persistence
 import std.binpack
 import std.fmath
 import std.sysutil
@@ -7,7 +8,7 @@ model AiModel:
     dim: int
     seq_len: int
     hidden: int
-    lora_rank: int
+    adapter_rank: int
     step: int
     // Base Transformer weights
     wte: vector[float]
@@ -44,17 +45,17 @@ fn _aim_zero_vec(n: int) -> vector[float]:
         i = i + 1
     return v
 
-fn aimodel_new(vocab: int, dim: int, seq_len: int, hidden: int, lora_rank: int) -> AiModel:
+fn aimodel_new(vocab: int, dim: int, seq_len: int, hidden: int, adapter_rank: int) -> AiModel:
     s_emb := 0.08
     s_proj := 1.0 / sqrt(to_float(dim))
     s_hid := 1.0 / sqrt(to_float(hidden))
     la := vector[float]()
     lb := vector[float]()
-    if lora_rank > 0:
-        la = _aim_init_vec(dim * lora_rank, 0.05, 9001)
-        lb = _aim_zero_vec(lora_rank * vocab)
+    if adapter_rank > 0:
+        la = _aim_init_vec(dim * adapter_rank, 0.05, 9001)
+        lb = _aim_zero_vec(adapter_rank * vocab)
     return AiModel(
-        vocab, dim, seq_len, hidden, lora_rank, 0,
+        vocab, dim, seq_len, hidden, adapter_rank, 0,
         _aim_init_vec(vocab * dim, s_emb, 101),
         _aim_init_vec(seq_len * dim, s_emb, 202),
         _aim_init_vec(dim * dim, s_proj, 303),
@@ -68,7 +69,7 @@ fn aimodel_new(vocab: int, dim: int, seq_len: int, hidden: int, lora_rank: int) 
     )
 
 fn aimodel_attach_lora(&m: AiModel, rank: int):
-    m.lora_rank = rank
+    m.adapter_rank = rank
     m.lora_a = _aim_init_vec(m.dim * rank, 0.05, 9001)
     m.lora_b = _aim_zero_vec(rank * m.vocab)
 
@@ -100,7 +101,7 @@ fn aimodel_save(&m: AiModel, path: string) -> int:
     binbuf_push_u32_le(&bb, m.dim)
     binbuf_push_u32_le(&bb, m.seq_len)
     binbuf_push_u32_le(&bb, m.hidden)
-    binbuf_push_u32_le(&bb, m.lora_rank)
+    binbuf_push_u32_le(&bb, m.adapter_rank)
     binbuf_push_u32_le(&bb, m.step)
     _push_fvec(&bb, &m.wte)
     _push_fvec(&bb, &m.wpe)
@@ -111,7 +112,7 @@ fn aimodel_save(&m: AiModel, path: string) -> int:
     _push_fvec(&bb, &m.w1)
     _push_fvec(&bb, &m.w2)
     _push_fvec(&bb, &m.whead)
-    if m.lora_rank > 0:
+    if m.adapter_rank > 0:
         _push_fvec(&bb, &m.lora_a)
         _push_fvec(&bb, &m.lora_b)
     rc := binbuf_write_file(&bb, path)
@@ -128,7 +129,7 @@ fn aimodel_load(path: string) -> AiModel:
     dim := bin_read_u32_le(p, 12)
     seq_len := bin_read_u32_le(p, 16)
     hidden := bin_read_u32_le(p, 20)
-    lora_rank := bin_read_u32_le(p, 24)
+    adapter_rank := bin_read_u32_le(p, 24)
     step := bin_read_u32_le(p, 28)
     pos := [32]
     wte := _read_fvec(p, &pos, vocab * dim)
@@ -142,8 +143,8 @@ fn aimodel_load(path: string) -> AiModel:
     whead := _read_fvec(p, &pos, dim * vocab)
     la := vector[float]()
     lb := vector[float]()
-    if lora_rank > 0 and pos[0] + (dim * lora_rank + lora_rank * vocab) * 4 <= bb.len:
-        la = _read_fvec(p, &pos, dim * lora_rank)
-        lb = _read_fvec(p, &pos, lora_rank * vocab)
+    if adapter_rank > 0 and pos[0] + (dim * adapter_rank + adapter_rank * vocab) * 4 <= bb.len:
+        la = _read_fvec(p, &pos, dim * adapter_rank)
+        lb = _read_fvec(p, &pos, adapter_rank * vocab)
     binbuf_free(bb)
-    return AiModel(vocab, dim, seq_len, hidden, lora_rank, step, wte, wpe, wq, wk, wv, wo, w1, w2, whead, la, lb)
+    return AiModel(vocab, dim, seq_len, hidden, adapter_rank, step, wte, wpe, wq, wk, wv, wo, w1, w2, whead, la, lb)

@@ -1,3 +1,4 @@
+// [CLUSTER INFERENCE] Text Generation & Perplexity Evaluation for .caim Models
 import std.fmath
 import std.sysutil
 import ai_tok
@@ -8,7 +9,7 @@ fn evaluate_loss(&m: AiModel, &tokens: vector[int]) -> float:
     D := m.dim
     H := m.hidden
     V := m.vocab
-    R := m.lora_rank
+    R := m.adapter_rank
     tlen := m.seq_len
     if tokens.len() - 1 < tlen: tlen = tokens.len() - 1
     if tlen <= 0: return 0.0
@@ -24,7 +25,7 @@ fn evaluate_loss(&m: AiModel, &tokens: vector[int]) -> float:
     chpre := _aim_zero_vec(tlen * H)
     cla := _aim_zero_vec(tlen * (R + 1))
 
-    forward_sequence(&m, &tokens, 0, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla)
+    forward_sequence(&m, &tokens, 0, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla, 0)
     loss_sum := 0.0
     t := 0
     while t < tlen:
@@ -91,7 +92,7 @@ fn generate_text(&m: AiModel, &tok: AiTok, prompt: string, max_tokens: int, temp
     D := m.dim
     H := m.hidden
     V := m.vocab
-    R := m.lora_rank
+    R := m.adapter_rank
     rng := [sys_time_ns() & 2147483647]
     if rng[0] == 0: rng[0] = 42
 
@@ -113,7 +114,7 @@ fn generate_text(&m: AiModel, &tok: AiTok, prompt: string, max_tokens: int, temp
         chpre := _aim_zero_vec(tlen * H)
         cla := _aim_zero_vec(tlen * (R + 1))
 
-        forward_sequence(&m, &ids, start, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla)
+        forward_sequence(&m, &ids, start, tlen, &logits, &cx, &cq, &ck, &cv, &catt, &cao, &ch1, &chpre, &cla, 0)
         nxt := _sample_next_token(&logits, (tlen - 1) * V, V, temp, &rng)
         ids.push(nxt)
         gen_ids.push(nxt)
