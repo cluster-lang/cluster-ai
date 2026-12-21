@@ -1,5 +1,7 @@
 # `cluster-ai` — Pure-Cluster AI Training, 4-Bit Adapter Tuning & Inference Kit
 
+> **Status:** This project is under active development — new features will be continuously added over time, and it is **ready for testing and real-world use**.
+
 `cluster-ai` v2.0.0 is a zero-dependency, end-to-end AI toolkit written in pure **Cluster** (`cl`) with universal GPU acceleration (**Headless OpenCL** for Tesla T4/P100/AMD/Intel + **OpenGL 4.3 SSBO** for legacy GPUs like NVIDIA GeForce GT 610):
 
 - **Pretrained SafeTensors & Sharded Weights (`src/cl_weights.cl`)**: Streaming `BinBuf` loader for single `model.safetensors` and sharded `model.safetensors.index.json` (`BF16`/`F16`/`F32`), QKV bias support, and merged or `--adapter-only` SafeTensors export.
