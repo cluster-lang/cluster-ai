@@ -1,17 +1,20 @@
 # `cluster-ai` — Complete Pure-Cluster AI Training, LoRA Fine-Tuning & Inference Kit
 
-`cluster-ai` is a **95 KB** zero-dependency, end-to-end AI toolkit written in pure **Cluster** (`cl`) — from raw text tokenization all the way to Transformer pre-training, LoRA fine-tuning, evaluation, and text generation:
+`cluster-ai` v2.0.0 is a **221 KB** zero-dependency, end-to-end AI toolkit written in pure **Cluster** (`cl`) — replacing **PEFT LoRA + Unsloth** workflows with native execution:
 
-- **Built-in 64-bit BPE Tokenizer (`src/ai_tok.cl`)**: Trains a custom BPE vocabulary from your corpus and saves compact `.ctok` files.
-- **Causal Transformer + LoRA Architecture (`src/ai_model.cl`)**: Token & positional embeddings, Causal Self-Attention (`Wq, Wk, Wv, Wo`), MLP residual block, LM head, and attachable rank-`r` **LoRA adapters**, persisted in binary `.caim` checkpoints.
-- **Backprop + AdamW Trainer (`src/ai_train.cl`)**: Full analytical backpropagation, gradient clipping, cosine LR schedule, and AdamW optimizer for both pre-training (`train`) and frozen-base LoRA fine-tuning (`finetune`).
-- **Evaluation & Inference (`src/ai_gen.cl`)**: Validation loss/perplexity (`eval`), greedy/temperature sampling (`generate`), and interactive `chat`.
+- **HuggingFace `safetensors` (`BF16`/`F16`/`F32`) + `config.json` (`src/hf_loader.cl`)**: Loads real Llama/Qwen-style models directly and exports LoRA-merged weights back to `.safetensors`.
+- **Full Llama/Qwen Architecture + 4-Bit QLoRA (`src/llama_model.cl`, `src/qlora_train.cl`)**: N-layer **RMSNorm**, **RoPE**, **Grouped-Query Attention (GQA)**, **SwiGLU MLP**, 4-bit block quantization (`--4bit`), gradient checkpointing, and LoRA adapters on **all 7 projections** (`q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj`).
+- **Instruction JSONL + Assistant-Only Loss Masking (`src/dataset.cl`)**: Formats Alpaca/ChatML JSONL datasets and masks prompt tokens so loss only optimizes assistant responses.
+- **Built-in 64-bit BPE Tokenizer + Scratch Pre-Training (`src/ai_tok.cl`, `src/ai_train.cl`, `src/ai_gen.cl`)**: Train from scratch (`train`), fine-tune (`finetune` / `qlora`), evaluate perplexity (`eval`), and `generate` / `chat`.
 
 ---
 
 ## Quick Usage
 
 ```bash
+# Full 4-bit QLoRA on a HuggingFace BF16 model + export merged SafeTensors
+cluster-ai qlora instruct.jsonl --hf-dir ./hf_model --4bit --rank 8 --alpha 16 --steps 50 -o merged.safetensors
+
 # 1. Train BPE tokenizer + Transformer LM from scratch (11 ms for 30 steps!)
 cluster-ai train corpus.txt --vocab-size 320 --dim 32 --steps 60 -o base.caim --vocab-out base.ctok
 

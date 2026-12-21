@@ -33,7 +33,7 @@ assert_contains() {
 
 echo "=== 1. CLI Version & Help ==="
 v_out=$($BIN --version)
-assert_contains "version output" "$v_out" "cluster-ai v1.0.0"
+assert_contains "version output" "$v_out" "cluster-ai v2.0.0"
 $BIN --help >/dev/null
 assert_eq "help exit 0" "$?" "0"
 
@@ -64,6 +64,76 @@ gen_out=$($BIN generate --model "$TMP/ft.caim" --vocab "$TMP/base.ctok" -p "User
 assert_eq "generate exit 0" "$?" "0"
 echo "  Generated: $gen_out"
 assert_contains "prompt echoed" "$gen_out" "User: What is Cluster?"
+
+echo "=== 6. Full 4-Bit QLoRA + HuggingFace SafeTensors (BF16) + 7-Projection LoRA + Merge ==="
+mkdir -p "$TMP/hf_tiny"
+python3 - <<'PY'
+import json, struct, random
+
+cfg = {
+    "vocab_size": 270,
+    "hidden_size": 16,
+    "intermediate_size": 32,
+    "num_hidden_layers": 2,
+    "num_attention_heads": 4,
+    "num_key_value_heads": 2,
+    "max_position_embeddings": 32
+}
+with open("tests/tmp_out/hf_tiny/config.json", "w") as f:
+    json.dump(cfg, f)
+
+rng = random.Random(42)
+def bf16_bytes(count):
+    out = bytearray()
+    for _ in range(count):
+        f32 = struct.pack("<f", rng.uniform(-0.1, 0.1))
+        out.extend(f32[2:4])
+    return bytes(out)
+
+tensors = [
+    ("model.embed_tokens.weight", [270, 16]),
+    ("model.norm.weight", [16]),
+    ("lm_head.weight", [270, 16]),
+]
+for l in range(2):
+    p = f"model.layers.{l}."
+    tensors.extend([
+        (p + "input_layernorm.weight", [16]),
+        (p + "post_attention_layernorm.weight", [16]),
+        (p + "self_attn.q_proj.weight", [16, 16]),
+        (p + "self_attn.k_proj.weight", [8, 16]),
+        (p + "self_attn.v_proj.weight", [8, 16]),
+        (p + "self_attn.o_proj.weight", [16, 16]),
+        (p + "mlp.gate_proj.weight", [32, 16]),
+        (p + "mlp.up_proj.weight", [32, 16]),
+        (p + "mlp.down_proj.weight", [16, 32]),
+    ])
+
+hdr = {}
+payload = bytearray()
+for name, shape in tensors:
+    cnt = 1
+    for d in shape: cnt *= d
+    raw = bf16_bytes(cnt)
+    hdr[name] = {"dtype": "BF16", "shape": shape, "data_offsets": [len(payload), len(payload) + len(raw)]}
+    payload.extend(raw)
+
+hb = json.dumps(hdr).encode()
+while len(hb) % 8 != 0: hb += b" "
+with open("tests/tmp_out/hf_tiny/model.safetensors", "wb") as f:
+    f.write(struct.pack("<Q", len(hb)) + hb + payload)
+
+with open("tests/tmp_out/instruct.jsonl", "w") as f:
+    for _ in range(12):
+        f.write(json.dumps({"instruction": "What is Cluster?", "output": "Fast native AI language."}) + "\n")
+PY
+
+q_out=$($BIN qlora "$TMP/instruct.jsonl" --hf-dir "$TMP/hf_tiny" --4bit --rank 4 --alpha 8.0 --seq 24 --steps 15 --lr 0.04 -o "$TMP/merged.safetensors")
+assert_eq "qlora exit 0" "$?" "0"
+echo "$q_out"
+assert_contains "qlora 4bit active" "$q_out" "4bit=1"
+assert_contains "qlora exported merged" "$q_out" "Merged 7-projection LoRA & exported SafeTensors"
+assert_eq "merged.safetensors non-empty" "$(test -s "$TMP/merged.safetensors" && echo yes || echo no)" "yes"
 
 echo "========================================"
 echo "PASSED: $pass  FAILED: $fail"

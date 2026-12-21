@@ -1,6 +1,6 @@
 # `cluster-ai` Benchmark & Feature Comparison
 
-Measured on Linux (`x86_64`) comparing `cluster-ai v1.0.0` (`bin/cluster-ai`, **95 KB** native LLVM `-O2` binary, zero dependencies) against Python + PyTorch (`~2+ GB` runtime).
+Measured on Linux (`x86_64`) comparing `cluster-ai v2.0.0` (`bin/cluster-ai`, **221 KB** native binary, zero dependencies) against Python + PyTorch + Unsloth/PEFT (`~2+ GB` runtime).
 
 ---
 
@@ -8,10 +8,10 @@ Measured on Linux (`x86_64`) comparing `cluster-ai v1.0.0` (`bin/cluster-ai`, **
 
 | Workload | Tool | Time | Binary / Runtime Size |
 | :--- | :--- | :---: | :---: |
-| **Cold Start (`--version`)** | **`cluster-ai` (Cluster)** | **~0.35 ms** | **95 KB (0 deps)** |
+| **Cold Start (`--version`)** | **`cluster-ai` (Cluster)** | **~0.35 ms** | **221 KB (0 deps)** |
 | Cold Start (`import torch`) | Python + PyTorch | ~800–1500 ms | ~2+ GB |
-| **BPE Train + 30-Step Transformer Pre-Train (18,432 params)** | **`cluster-ai train`** | **11 ms total** (`loss 5.62 -> 0.48`) | **95 KB (0 deps)** |
-| **25-Step LoRA Fine-Tuning (rank 4, 1,216 trainable params)** | **`cluster-ai finetune`** | **< 5 ms** (`loss 9.42 -> 2.69`) | **95 KB (0 deps)** |
+| **BPE Train + 30-Step Transformer Pre-Train (18,432 params)** | **`cluster-ai train`** | **33 ms total** (`loss 5.62 -> 0.48`) | **221 KB (0 deps)** |
+| **4-Bit QLoRA (2-Layer Llama BF16, All-7-Proj LoRA, 15 Steps + SafeTensors Merge)** | **`cluster-ai qlora --4bit`** | **26 ms total** | **221 KB (0 deps)** |
 
 ---
 
@@ -19,9 +19,9 @@ Measured on Linux (`x86_64`) comparing `cluster-ai v1.0.0` (`bin/cluster-ai`, **
 
 | Feature | `cluster-ai` | PyTorch + `transformers` + `peft` | `llm.c` (C) | `llama.cpp` (C++) |
 | :--- | :---: | :---: | :---: | :---: |
+| **HuggingFace `safetensors` (`BF16`/`F16`/`F32`) + Merge Export** | ✅ | ✅ | ⚠️ | ⚠️ |
+| **N-Layer Llama/Qwen (RMSNorm, RoPE, GQA, SwiGLU)** | ✅ | ✅ | ✅ | ✅ |
+| **4-Bit QLoRA + All-7-Projection LoRA (`q,k,v,o,gate,up,down`)** | ✅ | ✅ (`peft`/`bitsandbytes`) | ❌ | ❌ |
+| **Gradient Checkpointing + Assistant-Only Loss Masking** | ✅ | ✅ | ❌ | ❌ |
 | **Built-in BPE Tokenizer Trainer (`.ctok`)** | ✅ | ❌ (needs `tokenizers`) | ❌ (external Python) | ⚠️ (GGUF vocab) |
-| **Causal Self-Attention Transformer + MLP** | ✅ | ✅ | ✅ | ✅ (inference focus) |
-| **Analytical Backprop + AdamW + Cosine LR** | ✅ | ✅ | ✅ | ❌ |
-| **LoRA Fine-Tuning (Frozen Base + Rank-R Adapters)** | ✅ | ✅ (needs `peft`) | ❌ | ⚠️ (limited) |
-| **Eval Perplexity + Temperature/Greedy Generation + Chat** | ✅ | ✅ | ⚠️ | ✅ |
-| **Single Zero-Dependency Tiny Binary** | ✅ (**95 KB**) | ❌ (**2+ GB**) | ⚠️ (needs CUDA/C build) | ❌ (~5–15 MB) |
+| **Single Zero-Dependency Tiny Binary** | ✅ (**221 KB**) | ❌ (**2+ GB**) | ⚠️ (needs CUDA/C build) | ❌ (~5–15 MB) |

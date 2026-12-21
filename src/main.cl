@@ -2,15 +2,19 @@ import ai_tok
 import ai_model
 import ai_train
 import ai_gen
+import llama_model
+import hf_loader
+import dataset
+import qlora_train
 import std.fs
 import std.sysutil
 import std.fmath
 
 fn _print_version():
-    println("cluster-ai v1.0.0 (Pure Cluster End-to-End LLM Trainer, LoRA Finetuner & Inference)")
+    println("cluster-ai v2.0.0 (Pure Cluster QLoRA + Unsloth-Style Llama/Qwen Finetuner)")
 
 fn _print_help():
-    println("cluster-ai v1.0.0 - Complete Pure-Cluster AI Training, LoRA Finetuning & Inference Kit")
+    println("cluster-ai v2.0.0 - Complete Pure-Cluster AI Training, QLoRA Finetuning & Inference Kit")
     println("")
     println("Usage:")
     println("  cluster-ai <command> [options]")
@@ -20,6 +24,8 @@ fn _print_help():
     println("           Train BPE tokenizer + Transformer LM from scratch")
     println("  finetune <data.txt> --model <base.caim> --vocab <model.ctok> -o <ft.caim>")
     println("           Freeze base model and fine-tune LoRA adapters")
+    println("  qlora    <data.jsonl> [--hf-dir <dir>] [--4bit] [--rank 8] [-o merged.safetensors]")
+    println("           Full Unsloth-style 4-bit QLoRA on all 7 projections + RoPE + SwiGLU + Merge")
     println("  eval     <val.txt> --model <model.caim> --vocab <model.ctok>")
     println("           Compute validation loss & perplexity")
     println("  generate --model <model.caim> --vocab <model.ctok> -p \"prompt\"")
@@ -28,6 +34,12 @@ fn _print_help():
     println("           Interactive chat loop")
     println("")
     println("Options:")
+    println("  --hf-dir <dir>     HuggingFace model dir (config.json + model.safetensors)")
+    println("  --4bit             Enable 4-bit QLoRA block quantization on frozen base weights")
+    println("  --alpha <F>        LoRA alpha scaling (default: 16.0)")
+    println("  --layers <N>       Number of Llama layers if initialized from config (default: 2)")
+    println("  --heads <N>        Attention heads (default: 4)")
+    println("  --kv-heads <N>     Grouped-Query Attention KV heads (default: 2)")
     println("  --vocab-size <N>   BPE vocabulary size (default: 320)")
     println("  --dim <N>          Model embedding dimension (default: 32)")
     println("  --seq <N>          Context sequence length (default: 24)")
@@ -55,6 +67,7 @@ fn main() -> int:
 
     model_path := "model.caim"
     vocab_path := "model.ctok"
+    hf_dir := ""
     out_path := ""
     vocab_out := ""
     prompt := ""
@@ -64,6 +77,11 @@ fn main() -> int:
     steps := 60
     lr := 0.02
     rank := 4
+    alpha := 16.0
+    n_layers := 2
+    n_heads := 4
+    n_kv_heads := 2
+    use_4bit := 0
     max_tokens := 40
     temp := 0.7
     pos := vector[string]()
@@ -77,6 +95,9 @@ fn main() -> int:
         elif a == "--vocab" and i + 1 < argc:
             i = i + 1
             vocab_path = sys_arg(i)
+        elif a == "--hf-dir" and i + 1 < argc:
+            i = i + 1
+            hf_dir = sys_arg(i)
         elif (a == "-o" or a == "--out") and i + 1 < argc:
             i = i + 1
             out_path = sys_arg(i)
@@ -104,6 +125,20 @@ fn main() -> int:
         elif a == "--rank" and i + 1 < argc:
             i = i + 1
             rank = to_int(sys_arg(i))
+        elif a == "--alpha" and i + 1 < argc:
+            i = i + 1
+            alpha = to_float(sys_arg(i))
+        elif a == "--layers" and i + 1 < argc:
+            i = i + 1
+            n_layers = to_int(sys_arg(i))
+        elif a == "--heads" and i + 1 < argc:
+            i = i + 1
+            n_heads = to_int(sys_arg(i))
+        elif a == "--kv-heads" and i + 1 < argc:
+            i = i + 1
+            n_kv_heads = to_int(sys_arg(i))
+        elif a == "--4bit":
+            use_4bit = 1
         elif a == "--max-tokens" and i + 1 < argc:
             i = i + 1
             max_tokens = to_int(sys_arg(i))
@@ -113,6 +148,35 @@ fn main() -> int:
         else:
             pos.push(a)
         i = i + 1
+
+    if cmd == "qlora":
+        if pos.len() == 0:
+            println("Error: cluster-ai qlora <dataset.jsonl> [--hf-dir dir] [-o merged.safetensors]")
+            return 2
+        ds_path := pos[0]
+        if path_exists(ds_path) == 0:
+            println("Error: dataset not found: " + ds_path)
+            return 2
+        if len(out_path) == 0: out_path = "merged.safetensors"
+
+        tok_q := aitok_train(read_text(ds_path), vocab_size)
+        if path_exists(vocab_path) == 1:
+            tok_q = aitok_load_ctok(vocab_path)
+        batch := dataset_load_instruct_jsonl(ds_path, &tok_q, 1)
+
+        lm := llama_new(LlamaConfig(tok_q.vocab_size, dim, dim * 2, n_layers, n_heads, n_kv_heads, dim / n_heads, (dim / n_heads) * n_kv_heads, seq_len, 0.00001, 10000.0, rank, alpha, use_4bit))
+        if len(hf_dir) > 0 and path_exists(hf_dir + "/config.json") == 1:
+            lm = hf_load_llama_from_dir(hf_dir, rank, alpha, use_4bit)
+
+        println("cluster-ai QLoRA (layers=" + str(lm.cfg.n_layers) + ", dim=" + str(lm.cfg.dim) + ", rank=" + str(lm.cfg.lora_rank) + ", 4bit=" + str(lm.cfg.use_qlora) + ", examples=" + str(batch.num_examples) + ", tokens=" + str(batch.tokens.len()) + ")")
+        t0_q := sys_mono_ns()
+        log_ev_q := steps / 5
+        if log_ev_q < 1: log_ev_q = 1
+        llama_qlora_finetune(&lm, &batch.tokens, &batch.loss_mask, steps, lr, log_ev_q)
+        dt_q := (sys_mono_ns() - t0_q) / 1000000
+        hf_export_merged_safetensors(&lm, out_path)
+        println("Merged 7-projection LoRA & exported SafeTensors -> " + out_path + " (" + str(dt_q) + " ms)")
+        return 0
 
     if cmd == "train":
         if pos.len() == 0:
